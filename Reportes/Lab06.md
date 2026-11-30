@@ -487,87 +487,96 @@ kernel y la calibración supera 1 s.
 
 ## 4. Análisis de planificabilidad
 
-### Supuesto sobre las tareas de Daniela
+### Tareas adicionales de Daniela
 
-La guía indica que los parámetros de Daniela fueron entregados en clase, pero
-no fueron proporcionados al grupo. Se usó el siguiente escenario supuesto; el
-resultado debe recalcularse si se reciben parámetros oficiales.
+Para el análisis se usaron dos tareas de Buttazzo, Tabla 4.3, como los dos
+sensores adicionales de Daniela. Las unidades son milisegundos.
 
-| Tarea | C | T = D |
-|---|---:|---:|
-| Sensor Daniela A | 2,400 ms | 8 ms |
-| Sensor Daniela B | 8,000 ms | 20 ms |
+| Tarea | `C_i` | `T_i` | `D_i` |
+|---|---:|---:|---:|
+| Sensor Daniela A (`τ1`) | 1 ms | 4 ms | 3 ms |
+| Sensor Daniela B (`τ2`) | 1 ms | 5 ms | 4 ms |
 
 ### Utilización
 
-| Tarea | C_i | T_i | C_i/T_i |
+| Tarea | `C_i` | `T_i` | `C_i/T_i` |
 |---|---:|---:|---:|
 | Muestreo | 12 µs | 1.000 µs | 0,012 |
-| Sensor Daniela A | 2.400 µs | 8.000 µs | 0,300 |
+| Sensor Daniela A | 1.000 µs | 4.000 µs | 0,250 |
+| Sensor Daniela B | 1.000 µs | 5.000 µs | 0,200 |
 | Control | 5 µs | 10.000 µs | 0,0005 |
-| Sensor Daniela B | 8.000 µs | 20.000 µs | 0,400 |
 | Telemetría | 165 µs | 1.000.000 µs | 0,000165 |
 
-`U = 0,712665 = 71,2665 %`
+`U = 0,462665 = 46,2665 %`
+
+Para cinco tareas, el límite de Liu-Layland es:
 
 `U_LL = 5 × (2^(1/5) − 1) = 0,743492`
 
 Como:
 
-`U = 0,712665 < U_LL = 0,743492`
+`U = 0,462665 < U_LL = 0,743492`
 
-el conjunto supuesto queda garantizado bajo planificación RM.
+el conjunto queda garantizado bajo planificación RM.
 
 El test hiperbólico también cumple:
 
-`(1,012) × (1,3) × (1,0005) × (1,4) × (1,000165) = 1,843065 ≤ 2`
+`(1,012) × (1,25) × (1,2) × (1,0005) × (1,000165) = 1,519010 ≤ 2`
 
 ### RTA con bloqueo
 
-Con `B_control=3,046 ms` medido usando `k_mutex`, el script
-`tools/rta_lab6.py` obtuvo:
+Con `B_control = 3,046 ms`, medido usando `k_mutex`, el análisis de tiempo
+de respuesta obtiene:
 
 | Tarea | R calculado | Deadline | Resultado |
 |---|---:|---:|---|
 | Muestreo | 12 µs | 1.000 µs | Cumple |
-| Sensor Daniela A | 2.436 µs | 8.000 µs | Cumple |
-| Control | 5.523 µs | 10.000 µs | Cumple |
-| Sensor Daniela B | 12.966 µs | 20.000 µs | Cumple |
-| Telemetría | 13.143 µs | 1.000.000 µs | Cumple |
+| Sensor Daniela A | 1.024 µs | 3.000 µs | Cumple |
+| Sensor Daniela B | 2.036 µs | 4.000 µs | Cumple |
+| Control | 7.147 µs | 10.000 µs | Cumple |
+| Telemetría | 2.206 µs | 1.000.000 µs | Cumple |
 
-Con `k_sem`, el bloqueo observado fue 13,086 ms y control no cumplió su
-deadline. Con `k_mutex`, la herencia de prioridad permite acotar el bloqueo.
+Con `k_sem`, el bloqueo observado fue de **13,086 ms**, por lo que control no
+cumplió su deadline de 10 ms. Con `k_mutex`, la herencia de prioridad permite
+acotar el bloqueo y control cumple su deadline.
 
 ### Verificación de REQ-ESTOP-01 y REQ-CALIB-01
 
-Antes de ADR-005, el e-stop era detectado durante el muestreo, pero la válvula se cerraba posteriormente desde la tarea de control. Por ello, la peor espera estimada era:
+Antes de ADR-005, el e-stop era detectado durante el muestreo, pero la válvula
+se cerraba posteriormente desde la tarea de control. Por ello, la peor espera
+estimada era:
 
 `tiempo e-stop ≤ período de control + período de muestreo`
 
 `tiempo e-stop ≤ 10 ms + 1 ms = 11 ms`
 
-La medición previa fue de **10,002 ms**, por lo que no cumplía `REQ-ESTOP-01`, cuyo límite es cerrar la válvula en máximo **5 ms**.
+La medición previa fue de **10,002 ms**, por lo que no cumplía
+`REQ-ESTOP-01`, cuyo límite es cerrar la válvula en máximo **5 ms**.
 
-Después de ADR-005, la válvula se cierra directamente cuando el hilo de muestreo detecta la condición de e-stop. Por ello, el retraso queda limitado por la duración del propio muestreo:
+Después de ADR-005, la válvula se cierra directamente cuando el hilo de
+muestreo detecta la condición de e-stop. Por ello, el retraso queda limitado
+por la duración del propio muestreo:
 
 `tiempo e-stop ≤ C_muestreo = 12 µs < 5 ms`
 
 La medición posterior fue de **3 µs**, por lo que `REQ-ESTOP-01` sí se cumple.
 
-Con las dos tareas de Daniela asumidas para el análisis, la utilización total es:
+Con las dos tareas de Daniela, la utilización total es:
 
-`U = 0,712665 = 71,2665 %`
+`U = 0,462665 = 46,2665 %`
 
 Por tanto, el tiempo de CPU disponible por segundo es:
 
-`(1 − 0,712665) × 1 s = 0,287335 s = 287,335 ms de CPU por segundo`
+`(1 − 0,462665) × 1 s = 0,537335 s = 537,335 ms de CPU por segundo`
 
-La versión original de `calib` consumía aproximadamente **414,884 ms de CPU**, por lo que no cabría dentro de ese presupuesto. Después de ADR-005, `calib` consume aproximadamente **3,001 ms de CPU**, por lo que sí cabe.
+La versión original de `calib` consumía aproximadamente **414,884 ms de CPU**,
+por lo que cabe dentro de este presupuesto de CPU. Después de ADR-005,
+`calib` consume aproximadamente **3,001 ms de CPU**, por lo que reduce de
+forma importante su carga sobre el procesador.
 
-Sin embargo, su duración total medida fue de **2,042 s**. Es decir, la modificación reduce mucho el uso de CPU, pero no cumple un posible plazo total de **1 s** para terminar la calibración.
-
-Por tanto, REQ-ESTOP-01 cumple después de ADR-005. REQ-CALIB-01 permanece incumplido por duración total, pese a que su consumo de CPU sí cabe dentro del
-presupuesto de CPU calculado.
+Sin embargo, su duración total medida fue de **2,042 s**. Por tanto,
+`REQ-CALIB-01` no se cumple si su deadline es **1 s**, aunque el consumo de CPU
+de la versión corregida sí cabe dentro del presupuesto disponible.
 
 ## 5. Seguridad funcional (final project)
 
