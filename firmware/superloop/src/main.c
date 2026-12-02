@@ -104,6 +104,9 @@ static atomic_t estop_trials;
 static atomic_t calib_duration_us;
 static atomic_t calib_cpu_us;
 
+K_SEM_DEFINE(calib_sem, 0, 1);
+static atomic_t calib_running;
+
 static void update_peak(atomic_t *peak, atomic_val_t value)
 {
 	if (value > atomic_get(peak)) {
@@ -555,36 +558,63 @@ K_THREAD_DEFINE(display_tid, DISPLAY_STACK, display_thread,
 
 /* ---- Console (firm): poll chars, run a full command synchronously --------- */
 
+#define CALIB_PRIO  10
+#define CALIB_STACK 1024
+
 static void cmd_calib(void)
 {
-	uint32_t start_cycle = k_cycle_get_32();
-	uint32_t cpu_us = 0;
+    if (!atomic_cas(&calib_running, 0, 1)) {
+        printk("calibration already running\n");
+        return;
+    }
 
-	printk("calibrating...\n");
-
-	for (int i = 0; i < CALIB_ROUNDS; i++) {
-		uint32_t work_start = k_cycle_get_32();
-
-		(void)read_pressure_mv();
-
-		cpu_us += k_cyc_to_us_floor32(
-			k_cycle_get_32() - work_start);
-
-		/*
-		 * Corrección Lab 6: el hilo de consola espera sin ocupar CPU.
-		 */
-		k_usleep(400);
-	}
-
-	uint32_t duration_us =
-		k_cyc_to_us_floor32(k_cycle_get_32() - start_cycle);
-
-	atomic_set(&calib_duration_us, (atomic_val_t)duration_us);
-	atomic_set(&calib_cpu_us, (atomic_val_t)cpu_us);
-
-	printk("calibration complete duration_us=%u cpu_us=%u\n",
-	       duration_us, cpu_us);
+    printk("calibration started\n");
+    k_sem_give(&calib_sem);
 }
+
+static void calib_thread(void *p1, void *p2, void *p3)
+{
+    ARG_UNUSED(p1);
+    ARG_UNUSED(p2);
+    ARG_UNUSED(p3);
+
+    while (1) {
+        uint32_t start_cycle;
+        uint32_t cpu_us = 0;
+
+        k_sem_take(&calib_sem, K_FOREVER);
+
+        start_cycle = k_cycle_get_32();
+
+        for (int i = 0; i < CALIB_ROUNDS; i++) {
+            uint32_t work_start = k_cycle_get_32();
+
+            (void)read_pressure_mv();
+
+            cpu_us += k_cyc_to_us_floor32(
+                k_cycle_get_32() - work_start);
+
+            /*
+             * Cede el procesador: muestreo, control y e-stop
+             * pueden ejecutarse mientras continúa la calibración.
+             */
+            k_usleep(400);
+        }
+
+        uint32_t duration_us =
+            k_cyc_to_us_floor32(k_cycle_get_32() - start_cycle);
+
+        atomic_set(&calib_duration_us, (atomic_val_t)duration_us);
+        atomic_set(&calib_cpu_us, (atomic_val_t)cpu_us);
+        atomic_set(&calib_running, 0);
+
+        printk("calibration complete duration_us=%u cpu_us=%u\n",
+               duration_us, cpu_us);
+    }
+}
+
+K_THREAD_DEFINE(calib_tid, CALIB_STACK, calib_thread,
+                NULL, NULL, NULL, CALIB_PRIO, 0, 0);
 
 static void console_handle(char *line)
 {
