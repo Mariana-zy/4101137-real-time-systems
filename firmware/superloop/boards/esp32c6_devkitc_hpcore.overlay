@@ -70,3 +70,10 @@
 		zephyr,shell-uart = &usb_serial;
 	};
 };
+
+
+/* La ESP32-C6 Super Mini instalada tiene 4 MB de flash. */
+&flash0 {
+        reg = <0x0 0x400000>;
+        ranges = <0x0 0x0 0x400000>;
+};

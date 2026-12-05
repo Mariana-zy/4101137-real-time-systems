@@ -16,6 +16,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/watchdog.h>
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/sys/atomic.h>
@@ -53,6 +54,14 @@ static const struct gpio_dt_spec valve_led =
 	GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
 static const struct gpio_dt_spec flow_pulse =
 	GPIO_DT_SPEC_GET_OR(DT_NODELABEL(flow_pulse), gpios, {0});
+
+#define WATCHDOG_TIMEOUT_MS 100U
+
+static const struct device *const watchdog =
+    DEVICE_DT_GET(DT_ALIAS(watchdog0));
+
+static int watchdog_channel_id = -1;
+static atomic_t watchdog_test_stop_feed;
 
 #if DT_NODE_EXISTS(DT_PATH(zephyr_user)) && \
 	DT_NODE_HAS_PROP(DT_PATH(zephyr_user), io_channels)
@@ -616,12 +625,27 @@ static void calib_thread(void *p1, void *p2, void *p3)
 K_THREAD_DEFINE(calib_tid, CALIB_STACK, calib_thread,
                 NULL, NULL, NULL, CALIB_PRIO, 0, 0);
 
+static void watchdog_test(void)
+{
+    duty_pct = 0;
+    estop = true;
+
+    if (valve_led.port) {
+        gpio_pin_set_dt(&valve_led, 0);
+    }
+
+    atomic_set(&watchdog_test_stop_feed, 1);
+
+    printk("watchdog test: valve closed; reset expected in <= %u ms\n",
+           WATCHDOG_TIMEOUT_MS);
+}
+
 static void console_handle(char *line)
 {
 	if (strcmp(line, "help") == 0) {
-		printk("commands: help status joy set <mv> clear calib threads "
-		       "timing reset jitter <0|2|5> jitter report "
-		       "estop reset estop report\n");
+            printk("commands: help status joy set <mv> clear calib threads "
+           "timing reset jitter <0|2|5> jitter report "
+           "estop reset estop report watchdog test\n");
 
 	} else if (strcmp(line, "status") == 0) {
 		printk("p=%d mV sp=%d mV duty=%d%% flow_x100=%d estop=%d "
@@ -677,6 +701,9 @@ static void console_handle(char *line)
 		atomic_set(&estop_to_valve_peak_us, 0);
 		atomic_set(&estop_trials, 0);
 		printk("e-stop statistics reset\n");
+
+        } else if (strcmp(line, "watchdog test") == 0) {
+                watchdog_test();
 
 	} else if (strcmp(line, "threads") == 0) {
 		thread_analyzer_print(0);
@@ -763,6 +790,41 @@ static void init_hw(void)
 	}
 }
 
+static void watchdog_start(void)
+{
+    struct wdt_timeout_cfg timeout_cfg = {
+        .window = {
+            .min = 0U,
+            .max = WATCHDOG_TIMEOUT_MS,
+        },
+        .flags = WDT_FLAG_RESET_SOC,
+        .callback = NULL,
+    };
+
+    if (!device_is_ready(watchdog)) {
+        printk("watchdog unavailable\n");
+        return;
+    }
+
+    watchdog_channel_id = wdt_install_timeout(watchdog, &timeout_cfg);
+
+    if (watchdog_channel_id < 0) {
+        printk("watchdog timeout install failed: %d\n",
+               watchdog_channel_id);
+        return;
+    }
+
+    int rc = wdt_setup(watchdog, 0);
+
+    if (rc < 0) {
+        printk("watchdog setup failed: %d\n", rc);
+        watchdog_channel_id = -1;
+        return;
+    }
+
+    printk("watchdog armed: %u ms\n", WATCHDOG_TIMEOUT_MS);
+}
+
 #define SAMPLING_PRIO  2
 #define SAMPLING_STACK 1536
 
@@ -841,6 +903,11 @@ static void control_thread(void *p1, void *p2, void *p3)
 
 		last_start = now;
 		task_control();
+
+            if (watchdog_channel_id >= 0 &&
+                atomic_get(&watchdog_test_stop_feed) == 0) {
+                (void)wdt_feed(watchdog, watchdog_channel_id);
+            }
 	}
 }
 
@@ -859,6 +926,7 @@ int main(void)
 	k_work_init(&flow_work, flow_work_fn);
 
 	init_hw();
+	watchdog_start();
 	printk("SoilSense Control — kernel build (%s)\n", CONFIG_BOARD);
 	printk("type 'help'\n");
 
