@@ -13,6 +13,10 @@
 | REQ-HMI-01 | Mientras la HMI está habilitada, deberá actualizar la pantalla cada 500 ms. |
 | REQ-FLOW-01 | Cuando se acumulen 100 pulsos de flujo, deberá procesar el lote en la siguiente iteración disponible del superloop. |
 | REQ-SAFE-01 | Si se presenta una sobrepresión o se activa la parada de emergencia, el sistema deberá cerrar la válvula para garantizar la seguridad. |
+| REQ-ESTOP-01 | Cuando se detecte sobrepresión o se active el e-stop, el sistema deberá llevar la válvula al estado cerrado dentro de 5 ms. |
+| REQ-CALIB-01 | Cuando el operador ingrese el comando `calib`, el sistema deberá completar la calibración dentro de 1 s sin bloquear las tareas de muestreo ni control. |
+| REQ-SENS-FAULT-01 | Cuando la lectura de presión sea inválida o esté fuera del rango de 0 a 3300 mV, el sistema deberá cerrar la válvula y enclavar el fallo dentro de 5 ms. |
+| REQ-WDT-01 | Cuando el hilo de control no renueve el watchdog durante 100 ms, el sistema deberá reiniciarse e inicializar la válvula en estado cerrado. |
 
 ### Tareas y tiempos de ejecución en Nucleo-L476RG (Lab 2)
 
@@ -178,6 +182,36 @@ su duración total fue 2.042,197 ms debido al tick de 1 kHz. El e-stop bajó de
 **Estado:** REQ-ESTOP-01 cumple: 3 µs < 5 ms. REQ-CALIB-01 no cumple todavía:
 la duración total medida fue 2.042,197 ms, superior a 1 s, aunque el consumo de
 CPU se redujo a 3,001 ms.
+
+### ADR-006 — Estado seguro y watchdog del nodo
+
+**Contexto:** El e-stop protege ante sobrepresión, pero no cubre el caso en que
+el hilo de control se detenga por un bloqueo o fallo de software. Además, una
+lectura inválida del sensor no debe usarse para abrir la válvula.
+
+**Decisión:** El estado seguro del nodo es válvula cerrada (`duty_pct = 0` y
+GPIO de válvula en bajo). El watchdog de hardware se configura con un timeout
+de 100 ms y solo se alimenta desde `control_thread`. Al arrancar, la salida de
+la válvula se inicializa inactiva. Una lectura de presión inválida o fuera del
+rango 0–3300 mV enclava `sensor_fault`, activa el e-stop y ordena el cierre
+inmediato de la válvula.
+
+**Justificación:** La prueba `watchdog test` cerró la válvula, detuvo la
+alimentación del watchdog y produjo el reinicio `TG0_WDT_HPSYS`; después del
+reinicio el firmware informó `watchdog armed: 100 ms`. En la prueba de fallo
+de sensor, la válvula cerró en 4 µs, menor que el límite de 5 ms, con
+`backlog_peak=0` y jitter de muestreo de 7 µs.
+
+**Limitación:** La evidencia confirma el estado seguro a nivel de firmware y
+GPIO. Para una válvula física, el diseño de hardware deberá usar una válvula
+normalmente cerrada o una etapa con pull-down/fail-safe, de forma que una
+pérdida total de alimentación también cierre físicamente la válvula.
+
+**Requisitos afectados:** REQ-SAFE-01, REQ-ESTOP-01, REQ-SENS-FAULT-01 y
+REQ-WDT-01.
+
+**Estado:** Aceptada e implementada en la ESP32-C6. La verificación física
+con una válvula real queda pendiente.
 
 ## 3. Evidencia por semana
 
@@ -485,6 +519,40 @@ kernel y la calibración supera 1 s.
 | `calib`: CPU / duración después de la reparación | CPU baja; duración total mayor | 3,001 ms / 2.042,197 ms | `k_usleep()` libera CPU, pero alarga el comando |
 | E-stop: detección → válvula baja, antes / después | Antes ≈ 11 ms; después menor que 5 ms | 10,002 ms / 3 µs | Antes no cumple; después sí cumple `REQ-ESTOP-01` |
 
+### Proyecto final — Evidencia de integración del nodo
+
+**Plataforma:** ESP32-C6 Super Mini con Zephyr. La guía de referencia usa
+ESP32-S3; esta implementación es un port a C6 y conserva las prioridades y
+requisitos temporales del nodo.
+
+| Prueba final | Resultado medido | Veredicto |
+|---|---|---|
+| Operación normal después de convertir el estado compartido a atómicos | `backlog_peak=0`, jitter de muestreo = 5 µs, período máximo de control = 10.003 µs | REQ-SAMP-01 cumple; el período máximo de control fue 10.003 µs, 3 µs por encima del límite estricto de 10 ms. |
+| Consola → control atómico | `set 1800` produjo `p=1804 mV`, `sp=1800 mV`, `duty=54 %` y `backlog_peak=0` | El cambio de setpoint entre hilos funciona. |
+| `calib` en hilo de baja prioridad | Duración = 2.012.211 µs; CPU = 3.001 µs; `backlog_peak=0`; jitter = 10 µs | No bloquea muestreo ni control. No cumple un plazo total hipotético de 1 s. |
+| Fallo de sensor inyectado | `sensor_fault=1`, `estop=1`, `duty=0 %`, cierre máximo = 4 µs, `backlog_peak=0` | Cumple REQ-SENS-FAULT-01 (< 5 ms). |
+| Recuperación de fallo de sensor | `sensor reset`, luego `clear`: `sensor_fault=0`, `estop=0`, `p=1499 mV`, `duty=46 %` | La recuperación requiere una acción explícita del operador. |
+| Watchdog | `watchdog test` produjo `TG0_WDT_HPSYS`; el reinicio informó `SPI Flash Size: 4MB` y `watchdog armed: 100 ms` | Se verificó reinicio por watchdog y configuración de 4 MB. |
+| Pilas tras la integración | `sampling_tid`: 268/1536 (17 %); `control_tid`: 268/1024 (26 %); `calib_tid`: 548/1024 (53 %); `idle`: 228/512 (44 %) | Sin pila cercana al agotamiento. |
+
+#### Estado compartido
+
+`pressure_mv`, `setpoint_mv`, `duty_pct`, `integral_mv` y `estop` se
+convirtieron a `atomic_t`. Así, las lecturas y escrituras entre muestreo,
+control, consola, telemetría y pantalla no introducen carreras de datos de C.
+No se usó un mutex en el camino de muestreo o e-stop, por lo que la seguridad
+no queda esperando un recurso bloqueado.
+
+#### Observación sobre el watchdog
+
+La prueba verifica que el watchdog reinicia el MCU cuando `control_thread`
+deja de alimentarlo. El timeout configurado es 100 ms. La prueba de consola
+primero ordena la válvula cerrada y luego deja expirar el watchdog; por tanto,
+la evidencia demuestra la ruta de software y el reinicio. La garantía de que
+una válvula física quede cerrada ante pérdida total de alimentación requiere
+una válvula normalmente cerrada o una etapa de salida fail-safe, como se
+declara en ADR-006.
+
 ## 4. Análisis de planificabilidad
 
 ### Tareas adicionales de Daniela
@@ -578,9 +646,37 @@ Sin embargo, su duración total medida fue de **2,042 s**. Por tanto,
 `REQ-CALIB-01` no se cumple si su deadline es **1 s**, aunque el consumo de CPU
 de la versión corregida sí cabe dentro del presupuesto disponible.
 
-## 5. Seguridad funcional (final project)
+## 5. Seguridad funcional (proyecto final)
 
-> Pendiente para el proyecto final.
+### Estado seguro declarado
+
+El estado seguro del nodo es **válvula cerrada**: `duty_pct=0` y GPIO de
+válvula en bajo. Durante el arranque, la salida se inicializa inactiva. El
+e-stop y un fallo de sensor llevan el sistema a ese estado desde el hilo de
+muestreo; el watchdog cubre el caso en que el hilo de control deje de ejecutar.
+
+| Caso | Evidencia final | Estado |
+|---|---|---|
+| Sobrepresión / e-stop | Cierre máximo medido: 3 µs, frente a deadline de 5 ms | REQ-ESTOP-01 cumple |
+| Fallo de sensor inyectado | `sensor_fault=1`, `estop=1`, `duty=0 %`; cierre máximo de 4 µs | REQ-SENS-FAULT-01 cumple |
+| Fallo del hilo de control | `watchdog test` produjo `TG0_WDT_HPSYS`; el nuevo arranque informó `watchdog armed: 100 ms` | Reinicio por watchdog verificado |
+| Arranque | El firmware informó `SPI Flash Size: 4MB` y configuró la válvula inicialmente inactiva | Configuración de plataforma verificada |
+
+### Límite de la evidencia
+
+La prueba del watchdog verifica la detección del bloqueo, el reinicio del MCU y
+la inicialización segura de la salida. La orden de cierre de válvula se emite
+antes de detener la alimentación del watchdog. Para garantizar que una válvula
+física se cierre ante una pérdida total de energía, el hardware final deberá
+usar una válvula normalmente cerrada o una etapa de potencia fail-safe con
+pull-down. Esa prueba física queda pendiente.
+
+### Requisitos pendientes
+
+REQ-CALIB-01 no cumple su plazo total de 1 s: la última medición fue
+2.012.211 µs (≈2,01 s), aunque solo consumió 3.001 µs de CPU y no bloqueó
+muestreo ni control. El sistema es temporalmente seguro durante `calib`, pero
+el requisito de duración total requiere una mejora posterior.
 
 
 
