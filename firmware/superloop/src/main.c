@@ -113,6 +113,15 @@ static atomic_t estop_trials;
 static atomic_t calib_duration_us;
 static atomic_t calib_cpu_us;
 
+/* Rango físico válido de la lectura de presión. */
+#define PRESSURE_MIN_MV    0
+#define PRESSURE_MAX_MV    3300
+#define PRESSURE_FAULT_MV  (-10000)
+
+/* Falla enclavada y señal de inyección para la prueba controlada. */
+static atomic_t sensor_fault;
+static atomic_t pressure_fault_injected;
+
 K_SEM_DEFINE(calib_sem, 0, 1);
 static atomic_t calib_running;
 
@@ -240,14 +249,23 @@ static int plant_mv(void)
 
 static int read_pressure_mv(void)
 {
-#if HAS_ADC
-	int mv = adc_read_mv(&adc_pressure);
+        if (atomic_get(&pressure_fault_injected) != 0) {
+                return PRESSURE_FAULT_MV;
+        }
 
-	if (mv >= 0) {
-		return mv;
-	}
+#if HAS_ADC
+        int mv = adc_read_mv(&adc_pressure);
+
+        if (mv >= PRESSURE_MIN_MV && mv <= PRESSURE_MAX_MV) {
+                return mv;
+        }
+
+        /* Error del ADC o valor fuera del rango físico: estado inseguro. */
+        return PRESSURE_FAULT_MV;
+#else
+        /* En la planta simulada no hay ADC físico que pueda fallar. */
+        return plant_mv();
 #endif
-	return plant_mv();
 }
 
 static int read_joystick_mv(void)
@@ -332,63 +350,69 @@ static void joystick_update(void)
 
 static void task_sampling(void)
 {
-	static int pwm_phase;
-	static int joy_div;
+        static int pwm_phase;
+        static int joy_div;
+        int sample_mv;
 
-	instr_set(&instr_samp, 1);
+        instr_set(&instr_samp, 1);
 
-	pressure_mv = read_pressure_mv();
+        sample_mv = read_pressure_mv();
 
-	/*
-	 * Medición “antes”: guarda el instante de detección.
-	 * Aún NO cambia duty_pct aquí; eso se hará después de medir el caso original.
-	 */
-	if (pressure_mv > ESTOP_MV && !estop) {
-	estop = true;
-	duty_pct = 0; /* La válvula se cierra en este mismo muestreo. */
-	atomic_set(&estop_detect_cycle,
-		   (atomic_val_t)k_cycle_get_32());
-}
+        if (sample_mv == PRESSURE_FAULT_MV) {
+                pressure_mv = PRESSURE_MIN_MV;
 
-	/* joystick, decimated to 50 Hz */
-	if (++joy_div >= 20) {
-		joy_div = 0;
-		joystick_update();
-	}
+                atomic_set(&sensor_fault, 1);
 
-	/* software PWM on the valve */
-	pwm_phase = (pwm_phase + 1) % PWM_STEPS;
-	if (valve_led.port) {
-		bool valve_high =
-			pwm_phase < (duty_pct * PWM_STEPS) / 100;
+                if (!estop) {
+                        estop = true;
+                        duty_pct = 0;
+                        atomic_set(&estop_detect_cycle,
+                                   (atomic_val_t)k_cycle_get_32());
+                }
+        } else {
+                pressure_mv = sample_mv;
 
-		gpio_pin_set_dt(&valve_led, valve_high);
+                if (pressure_mv > ESTOP_MV && !estop) {
+                        estop = true;
+                        duty_pct = 0;
+                        atomic_set(&estop_detect_cycle,
+                                   (atomic_val_t)k_cycle_get_32());
+                }
+        }
 
-		/*
-		 * Cuando la válvula llega a bajo por primera vez después
-		 * de detectar el e-stop, registra detección → válvula baja.
-		 */
-		if (estop && duty_pct == 0 && !valve_high) {
-			atomic_val_t detected =
-				atomic_get(&estop_detect_cycle);
+        if (++joy_div >= 20) {
+                joy_div = 0;
+                joystick_update();
+        }
 
-			if (detected != 0) {
-				uint32_t delay_us =
-					k_cyc_to_us_floor32(
-						k_cycle_get_32() -
-						(uint32_t)detected);
+        pwm_phase = (pwm_phase + 1) % PWM_STEPS;
+        if (valve_led.port) {
+                bool valve_high =
+                        pwm_phase < (duty_pct * PWM_STEPS) / 100;
 
-				if (atomic_cas(&estop_detect_cycle,
-					       detected, 0)) {
-					update_peak(&estop_to_valve_peak_us,
-						    (atomic_val_t)delay_us);
-					atomic_inc(&estop_trials);
-				}
-			}
-		}
-	}
+                gpio_pin_set_dt(&valve_led, valve_high);
 
-	instr_set(&instr_samp, 0);
+                if (estop && duty_pct == 0 && !valve_high) {
+                        atomic_val_t detected =
+                                atomic_get(&estop_detect_cycle);
+
+                        if (detected != 0) {
+                                uint32_t delay_us =
+                                        k_cyc_to_us_floor32(
+                                                k_cycle_get_32() -
+                                                (uint32_t)detected);
+
+                                if (atomic_cas(&estop_detect_cycle,
+                                               detected, 0)) {
+                                        update_peak(&estop_to_valve_peak_us,
+                                                    (atomic_val_t)delay_us);
+                                        atomic_inc(&estop_trials);
+                                }
+                        }
+                }
+        }
+
+        instr_set(&instr_samp, 0);
 }
 
 static void task_control(void)
@@ -642,88 +666,103 @@ static void watchdog_test(void)
 
 static void console_handle(char *line)
 {
-	if (strcmp(line, "help") == 0) {
-            printk("commands: help status joy set <mv> clear calib threads "
-           "timing reset jitter <0|2|5> jitter report "
-           "estop reset estop report watchdog test\n");
+        if (strcmp(line, "help") == 0) {
+                printk("commands: help status joy set <mv> clear calib threads "
+                       "timing reset jitter <0|2|5> jitter report "
+                       "estop reset estop report watchdog test "
+                       "sensor test sensor reset\n");
 
-	} else if (strcmp(line, "status") == 0) {
-		printk("p=%d mV sp=%d mV duty=%d%% flow_x100=%d estop=%d "
-		       "batches=%u backlog_peak=%ld lat_peak_us=%ld "
-		       "samp_jitter_peak_us=%ld ctrl_period_peak_us=%ld "
-		       "ctx_gap_peak_us=%ld\n",
-		       pressure_mv, setpoint_mv, duty_pct,
-		       (int)(flow_lpm * 100.0f), (int)estop, flow_batches,
-		       (long)atomic_get(&backlog_peak),
-		       (long)atomic_get(&lat_peak_us),
-		       (long)atomic_get(&sample_jitter_peak_us),
-		       (long)atomic_get(&control_period_peak_us),
-		       (long)atomic_get(&ctx_gap_peak_us));
+        } else if (strcmp(line, "status") == 0) {
+                printk("p=%d mV sp=%d mV duty=%d%% flow_x100=%d estop=%d "
+                       "batches=%u backlog_peak=%ld lat_peak_us=%ld "
+                       "samp_jitter_peak_us=%ld ctrl_period_peak_us=%ld "
+                       "ctx_gap_peak_us=%ld sensor_fault=%ld\n",
+                       pressure_mv, setpoint_mv, duty_pct,
+                       (int)(flow_lpm * 100.0f), (int)estop, flow_batches,
+                       (long)atomic_get(&backlog_peak),
+                       (long)atomic_get(&lat_peak_us),
+                       (long)atomic_get(&sample_jitter_peak_us),
+                       (long)atomic_get(&control_period_peak_us),
+                       (long)atomic_get(&ctx_gap_peak_us),
+                       (long)atomic_get(&sensor_fault));
 
-	} else if (strcmp(line, "joy") == 0) {
-		printk("joystick raw: %d mV\n", joystick_mv);
+        } else if (strcmp(line, "joy") == 0) {
+                printk("joystick raw: %d mV\n", joystick_mv);
 
-	} else if (strncmp(line, "set ", 4) == 0) {
-		setpoint_mv = CLAMP(atoi(line + 4), 0, 3300);
-		printk("setpoint = %d mV\n", setpoint_mv);
+        } else if (strncmp(line, "set ", 4) == 0) {
+                setpoint_mv = CLAMP(atoi(line + 4), 0, 3300);
+                printk("setpoint = %d mV\n", setpoint_mv);
 
-	} else if (strcmp(line, "clear") == 0) {
-		estop = false;
-		integral_mv = 0;
-		atomic_set(&estop_detect_cycle, 0);
-		printk("e-stop cleared\n");
+        } else if (strcmp(line, "sensor test") == 0) {
+                atomic_set(&pressure_fault_injected, 1);
+                printk("sensor fault injection enabled\n");
 
-	} else if (strcmp(line, "calib") == 0) {
-		cmd_calib();
+        } else if (strcmp(line, "sensor reset") == 0) {
+                atomic_set(&pressure_fault_injected, 0);
+                atomic_set(&sensor_fault, 0);
+                printk("sensor fault reset; use clear to resume control\n");
 
-	} else if (strcmp(line, "jitter report") == 0) {
-		print_jitter_report();
+        } else if (strcmp(line, "clear") == 0) {
+                if (atomic_get(&sensor_fault) != 0) {
+                        printk("cannot clear: sensor fault active\n");
+                } else {
+                        estop = false;
+                        integral_mv = 0;
+                        atomic_set(&estop_detect_cycle, 0);
+                        printk("e-stop cleared\n");
+                }
 
-	} else if (strncmp(line, "jitter ", 7) == 0) {
-		int max_ms = atoi(line + 7);
+        } else if (strcmp(line, "calib") == 0) {
+                cmd_calib();
 
-		if (max_ms != 0 && max_ms != 2 && max_ms != 5) {
-			printk("use: jitter 0, jitter 2, or jitter 5\n");
-		} else {
-			atomic_set(&actuator_jitter_max_ms, max_ms);
-			reset_jitter_metrics();
-			printk("actuator jitter set to 0..%d ms; metrics reset\n",
-			       max_ms);
-		}
+        } else if (strcmp(line, "jitter report") == 0) {
+                print_jitter_report();
 
-	} else if (strcmp(line, "estop report") == 0) {
-		printk("estop_trials=%ld estop_to_valve_peak_us=%ld\n",
-		       (long)atomic_get(&estop_trials),
-		       (long)atomic_get(&estop_to_valve_peak_us));
+        } else if (strncmp(line, "jitter ", 7) == 0) {
+                int max_ms = atoi(line + 7);
 
-	} else if (strcmp(line, "estop reset") == 0) {
-		atomic_set(&estop_detect_cycle, 0);
-		atomic_set(&estop_to_valve_peak_us, 0);
-		atomic_set(&estop_trials, 0);
-		printk("e-stop statistics reset\n");
+                if (max_ms != 0 && max_ms != 2 && max_ms != 5) {
+                        printk("use: jitter 0, jitter 2, or jitter 5\n");
+                } else {
+                        atomic_set(&actuator_jitter_max_ms, max_ms);
+                        reset_jitter_metrics();
+                        printk("actuator jitter set to 0..%d ms; metrics reset\n",
+                               max_ms);
+                }
+
+        } else if (strcmp(line, "estop report") == 0) {
+                printk("estop_trials=%ld estop_to_valve_peak_us=%ld\n",
+                       (long)atomic_get(&estop_trials),
+                       (long)atomic_get(&estop_to_valve_peak_us));
+
+        } else if (strcmp(line, "estop reset") == 0) {
+                atomic_set(&estop_detect_cycle, 0);
+                atomic_set(&estop_to_valve_peak_us, 0);
+                atomic_set(&estop_trials, 0);
+                printk("e-stop statistics reset\n");
 
         } else if (strcmp(line, "watchdog test") == 0) {
                 watchdog_test();
 
-	} else if (strcmp(line, "threads") == 0) {
-		thread_analyzer_print(0);
+        } else if (strcmp(line, "threads") == 0) {
+                thread_analyzer_print(0);
 
-	} else if (strcmp(line, "timing reset") == 0) {
-		atomic_set(&backlog_peak, 0);
-		atomic_set(&lat_peak_us, 0);
-		atomic_set(&sample_jitter_peak_us, 0);
-		atomic_set(&control_period_peak_us, 0);
-		atomic_set(&ctx_gap_peak_us, 0);
-		atomic_set(&control_release_cycle, 0);
-		atomic_set(&estop_detect_cycle, 0);
-		atomic_set(&estop_to_valve_peak_us, 0);
-		atomic_set(&estop_trials, 0);
-		reset_jitter_metrics();
-		printk("timing statistics reset\n");
+        } else if (strcmp(line, "timing reset") == 0) {
+                atomic_set(&backlog_peak, 0);
+                atomic_set(&lat_peak_us, 0);
+                atomic_set(&sample_jitter_peak_us, 0);
+                atomic_set(&control_period_peak_us, 0);
+                atomic_set(&ctx_gap_peak_us, 0);
+                atomic_set(&control_release_cycle, 0);
+                atomic_set(&estop_detect_cycle, 0);
+                atomic_set(&estop_to_valve_peak_us, 0);
+                atomic_set(&estop_trials, 0);
+                reset_jitter_metrics();
+                printk("timing statistics reset\n");
 
-	} else if (line[0] != '\0') {
-		printk("? (try: help)\n");
-	}
+        } else if (line[0] != '\0') {
+                printk("? (try: help)\n");
+        }
 }
 
 static void task_console(void)
