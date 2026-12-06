@@ -204,12 +204,12 @@ static void flow_isr(const struct device *dev, struct gpio_callback *cb,
 
 /* ---- State ---------------------------------------------------------------- */
 
-static int setpoint_mv = 1500;
-static int pressure_mv;
+static atomic_t setpoint_mv = ATOMIC_INIT(1500);
+static atomic_t pressure_mv;
+static atomic_t duty_pct;
+static atomic_t integral_mv;
+static atomic_t estop;
 static int joystick_mv = -1;
-static int duty_pct;          /* valve command, 0-100 */
-static int integral_mv;
-static bool estop;
 static float flow_lpm;        /* batch math result (float on purpose: no FPU) */
 static uint32_t flow_batches;
 
@@ -242,7 +242,9 @@ static int plant_mv(void)
 {
 	static int mv = 1200;
 
-	mv += (duty_pct * 33 - mv) / 64;
+	int duty = (int)atomic_get(&duty_pct);
+
+        mv += (duty * 33 - mv) / 64;
 	mv += (int)(k_cycle_get_32() % 7) - 3;
 	return mv;
 }
@@ -295,57 +297,78 @@ static enum joy joy_decode(int mv)
 
 /* Joystick UX, sampled at 50 Hz: left/right turn HMI pages, up/down move the
  * setpoint on the dashboard, down *held* ~1 s is the e-stop, center clears it. */
+
 static void joystick_update(void)
 {
-	static enum joy prev = JOY_NONE;
-	static int down_held;
+        static enum joy prev = JOY_NONE;
+        static int down_held;
 
-	joystick_mv = read_joystick_mv();
-	enum joy j = joy_decode(joystick_mv);
+        joystick_mv = read_joystick_mv();
+        enum joy j = joy_decode(joystick_mv);
 
-	if (j == JOY_DOWN) {
-		if (++down_held == ESTOP_HOLD) {
-			estop = true;
-			page_dirty = true;
-		}
-	} else {
-		down_held = 0;
-	}
+        if (j == JOY_DOWN) {
+                if (++down_held == ESTOP_HOLD) {
+                        atomic_set(&estop, 1);
+                        atomic_set(&duty_pct, 0);
+                        atomic_set(&estop_detect_cycle,
+                                   (atomic_val_t)k_cycle_get_32());
+                        page_dirty = true;
+                }
+        } else {
+                down_held = 0;
+        }
 
-	switch (j) {
-	case JOY_UP: /* held = ramp */
-		if (page == PAGE_DASH) {
-			setpoint_mv = CLAMP(setpoint_mv + 10, 0, 3300);
-			page_dirty = true;
-		}
-		break;
-	case JOY_DOWN: /* single step per press; keep holding for e-stop */
-		if (page == PAGE_DASH && j != prev) {
-			setpoint_mv = CLAMP(setpoint_mv - 10, 0, 3300);
-			page_dirty = true;
-		}
-		break;
-	case JOY_LEFT:
-		if (j != prev) {
-			page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
-			page_dirty = true;
-		}
-		break;
-	case JOY_RIGHT:
-		if (j != prev) {
-			page = (page + 1) % PAGE_COUNT;
-			page_dirty = true;
-		}
-		break;
-	case JOY_SEL:
-		estop = false;
-		integral_mv = 0;
-		page_dirty = true;
-		break;
-	default:
-		break;
-	}
-	prev = j;
+        switch (j) {
+        case JOY_UP: {
+                int sp = (int)atomic_get(&setpoint_mv);
+
+                if (page == PAGE_DASH) {
+                        atomic_set(&setpoint_mv,
+                                   CLAMP(sp + 10, 0, 3300));
+                        page_dirty = true;
+                }
+                break;
+        }
+
+        case JOY_DOWN: {
+                int sp = (int)atomic_get(&setpoint_mv);
+
+                if (page == PAGE_DASH && j != prev) {
+                        atomic_set(&setpoint_mv,
+                                   CLAMP(sp - 10, 0, 3300));
+                        page_dirty = true;
+                }
+                break;
+        }
+
+        case JOY_LEFT:
+                if (j != prev) {
+                        page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+                        page_dirty = true;
+                }
+                break;
+
+        case JOY_RIGHT:
+                if (j != prev) {
+                        page = (page + 1) % PAGE_COUNT;
+                        page_dirty = true;
+                }
+                break;
+
+        case JOY_SEL:
+                if (atomic_get(&sensor_fault) == 0) {
+                        atomic_set(&estop, 0);
+                        atomic_set(&integral_mv, 0);
+                        atomic_set(&estop_detect_cycle, 0);
+                }
+                page_dirty = true;
+                break;
+
+        default:
+                break;
+        }
+
+        prev = j;
 }
 
 static void task_sampling(void)
@@ -359,22 +382,22 @@ static void task_sampling(void)
         sample_mv = read_pressure_mv();
 
         if (sample_mv == PRESSURE_FAULT_MV) {
-                pressure_mv = PRESSURE_MIN_MV;
-
+                atomic_set(&pressure_mv, PRESSURE_MIN_MV);
                 atomic_set(&sensor_fault, 1);
 
-                if (!estop) {
-                        estop = true;
-                        duty_pct = 0;
+                if (atomic_get(&estop) == 0) {
+                        atomic_set(&estop, 1);
+                        atomic_set(&duty_pct, 0);
                         atomic_set(&estop_detect_cycle,
                                    (atomic_val_t)k_cycle_get_32());
                 }
         } else {
-                pressure_mv = sample_mv;
+                atomic_set(&pressure_mv, sample_mv);
 
-                if (pressure_mv > ESTOP_MV && !estop) {
-                        estop = true;
-                        duty_pct = 0;
+                if (sample_mv > ESTOP_MV &&
+                    atomic_get(&estop) == 0) {
+                        atomic_set(&estop, 1);
+                        atomic_set(&duty_pct, 0);
                         atomic_set(&estop_detect_cycle,
                                    (atomic_val_t)k_cycle_get_32());
                 }
@@ -387,12 +410,14 @@ static void task_sampling(void)
 
         pwm_phase = (pwm_phase + 1) % PWM_STEPS;
         if (valve_led.port) {
+                int duty = (int)atomic_get(&duty_pct);
                 bool valve_high =
-                        pwm_phase < (duty_pct * PWM_STEPS) / 100;
+                        pwm_phase < (duty * PWM_STEPS) / 100;
 
                 gpio_pin_set_dt(&valve_led, valve_high);
 
-                if (estop && duty_pct == 0 && !valve_high) {
+                if (atomic_get(&estop) != 0 &&
+                    duty == 0 && !valve_high) {
                         atomic_val_t detected =
                                 atomic_get(&estop_detect_cycle);
 
@@ -417,33 +442,47 @@ static void task_sampling(void)
 
 static void task_control(void)
 {
-	instr_set(&instr_ctrl, 1);
+        int error;
+        int abs_error;
+        int integral;
+        int next_duty;
+        int sp;
+        int pressure;
+        uint32_t max_delay_ms;
 
-	if (estop) {
-		/* La parada de emergencia no recibe retraso artificial. */
-		duty_pct = 0;
-	} else {
-		int error = setpoint_mv - pressure_mv;
-		int abs_error = error < 0 ? -error : error;
-		int next_duty;
-		uint32_t max_delay_ms;
+        instr_set(&instr_ctrl, 1);
 
-		update_peak(&control_error_peak_mv, abs_error);
-		atomic_add(&control_error_sum_mv, abs_error);
-		atomic_inc(&control_error_samples);
+        if (atomic_get(&estop) != 0) {
+                atomic_set(&duty_pct, 0);
+        } else {
+                sp = (int)atomic_get(&setpoint_mv);
+                pressure = (int)atomic_get(&pressure_mv);
+                error = sp - pressure;
+                abs_error = error < 0 ? -error : error;
 
-		integral_mv += error / 8;
-		integral_mv = CLAMP(integral_mv, -2000, 2000);
-		next_duty = CLAMP((error + integral_mv) / 20, 0, 100);
+                update_peak(&control_error_peak_mv, abs_error);
+                atomic_add(&control_error_sum_mv, abs_error);
+                atomic_inc(&control_error_samples);
 
-		/* Lab 6, tarea C: retraso aleatorio antes de aplicar la válvula. */
-		max_delay_ms = (uint32_t)atomic_get(&actuator_jitter_max_ms);
-		k_msleep(jitter_delay_ms(max_delay_ms));
+                integral = (int)atomic_get(&integral_mv);
+                integral += error / 8;
+                integral = CLAMP(integral, -2000, 2000);
+                atomic_set(&integral_mv, integral);
 
-		duty_pct = next_duty;
-	}
+                next_duty = CLAMP((error + integral) / 20, 0, 100);
 
-	instr_set(&instr_ctrl, 0);
+                max_delay_ms =
+                        (uint32_t)atomic_get(&actuator_jitter_max_ms);
+                k_msleep(jitter_delay_ms(max_delay_ms));
+
+                if (atomic_get(&estop) == 0) {
+                        atomic_set(&duty_pct, next_duty);
+                } else {
+                        atomic_set(&duty_pct, 0);
+                }
+        }
+
+        instr_set(&instr_ctrl, 0);
 }
 
 /* Every FLOW_BATCH pulses: convert the accumulated count to L/min and smooth
@@ -485,8 +524,12 @@ static void task_telemetry(void)
 
 	snprintf(line, sizeof(line),
 		 "t=%u p_mv=%d sp_mv=%d duty=%d flow_x100=%d estop=%d backlog=%ld",
-		 (unsigned int)k_uptime_get(), pressure_mv, setpoint_mv, duty_pct,
-		 (int)(flow_lpm * 100.0f), (int)estop,
+		 (unsigned int)k_uptime_get(),
+                 (int)atomic_get(&pressure_mv),
+                 (int)atomic_get(&setpoint_mv),
+                 (int)atomic_get(&duty_pct),
+                 (int)(flow_lpm * 100.0f),
+                 (int)atomic_get(&estop),
 		 (long)atomic_get(&backlog_peak));
 	printk("%s\n", line); /* polled UART: ~7 ms of blocking at 115200 */
 
@@ -539,11 +582,13 @@ static void task_display(void)
 	cfb_framebuffer_clear(disp, false);
 	switch (page) {
 	case PAGE_DASH:
-		snprintf(line, sizeof(line), "P %4d>%4dmV", pressure_mv,
-			 setpoint_mv);
+		snprintf(line, sizeof(line), "P %4d>%4dmV",
+                         (int)atomic_get(&pressure_mv),
+                         (int)atomic_get(&setpoint_mv));
 		cfb_print(disp, line, 0, 0);
-		snprintf(line, sizeof(line), "duty %3d%% %s", duty_pct,
-			 estop ? "ESTOP" : "");
+		snprintf(line, sizeof(line), "duty %3d%% %s",
+                         (int)atomic_get(&duty_pct),
+                         atomic_get(&estop) != 0 ? "ESTOP" : "");
 		cfb_print(disp, line, 0, 16);
 		cfb_print(disp, "1/3 dash", 0, 48);
 		break;
@@ -651,8 +696,8 @@ K_THREAD_DEFINE(calib_tid, CALIB_STACK, calib_thread,
 
 static void watchdog_test(void)
 {
-    duty_pct = 0;
-    estop = true;
+    atomic_set(&duty_pct, 0);
+    atomic_set(&estop, 1);
 
     if (valve_led.port) {
         gpio_pin_set_dt(&valve_led, 0);
@@ -677,8 +722,12 @@ static void console_handle(char *line)
                        "batches=%u backlog_peak=%ld lat_peak_us=%ld "
                        "samp_jitter_peak_us=%ld ctrl_period_peak_us=%ld "
                        "ctx_gap_peak_us=%ld sensor_fault=%ld\n",
-                       pressure_mv, setpoint_mv, duty_pct,
-                       (int)(flow_lpm * 100.0f), (int)estop, flow_batches,
+                       (int)atomic_get(&pressure_mv),
+                       (int)atomic_get(&setpoint_mv),
+                       (int)atomic_get(&duty_pct),
+                       (int)(flow_lpm * 100.0f),
+                       (int)atomic_get(&estop),
+                       flow_batches,
                        (long)atomic_get(&backlog_peak),
                        (long)atomic_get(&lat_peak_us),
                        (long)atomic_get(&sample_jitter_peak_us),
@@ -690,8 +739,10 @@ static void console_handle(char *line)
                 printk("joystick raw: %d mV\n", joystick_mv);
 
         } else if (strncmp(line, "set ", 4) == 0) {
-                setpoint_mv = CLAMP(atoi(line + 4), 0, 3300);
-                printk("setpoint = %d mV\n", setpoint_mv);
+                int new_setpoint = CLAMP(atoi(line + 4), 0, 3300);
+
+                atomic_set(&setpoint_mv, new_setpoint);
+                printk("setpoint = %d mV\n", new_setpoint);
 
         } else if (strcmp(line, "sensor test") == 0) {
                 atomic_set(&pressure_fault_injected, 1);
@@ -706,8 +757,8 @@ static void console_handle(char *line)
                 if (atomic_get(&sensor_fault) != 0) {
                         printk("cannot clear: sensor fault active\n");
                 } else {
-                        estop = false;
-                        integral_mv = 0;
+                        atomic_set(&estop, 0);
+                        atomic_set(&integral_mv, 0);
                         atomic_set(&estop_detect_cycle, 0);
                         printk("e-stop cleared\n");
                 }
