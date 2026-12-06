@@ -664,19 +664,20 @@ static void calib_thread(void *p1, void *p2, void *p3)
 
         start_cycle = k_cycle_get_32();
 
-        for (int i = 0; i < CALIB_ROUNDS; i++) {
-            uint32_t work_start = k_cycle_get_32();
+                for (int i = 0; i < CALIB_ROUNDS; i++) {
+                uint32_t work_start = k_cycle_get_32();
 
-            (void)read_pressure_mv();
+                (void)read_pressure_mv();
 
-            cpu_us += k_cyc_to_us_floor32(
-                k_cycle_get_32() - work_start);
+                /*
+                 * Espera activa de 400 us. calib_tid tiene prioridad baja,
+                 * por lo que sampling_tid y control_tid pueden interrumpirlo.
+                 * Se mide como carga activa de la calibración.
+                 */
+                k_busy_wait(400);
 
-            /*
-             * Cede el procesador: muestreo, control y e-stop
-             * pueden ejecutarse mientras continúa la calibración.
-             */
-            k_usleep(400);
+                cpu_us += k_cyc_to_us_floor32(
+                        k_cycle_get_32() - work_start);
         }
 
         uint32_t duration_us =
