@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Simulador interactivo de SoilSense Control." />
+  <title>SoilSense Control · Simulador</title>
+  <style>
+    :root { --ink:#071b18; --panel:#0d2924; --panel2:#123631; --line:#2c5750; --mint:#80f1c4; --lime:#c8ff78; --gold:#ffd166; --danger:#ff6b6b; --muted:#a8c2bd; --paper:#eaf6f1; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:radial-gradient(circle at 12% 8%,#184a40 0,transparent 29rem),var(--ink); color:var(--paper); min-width:320px; }
+    header { max-width:1180px; margin:auto; padding:1.2rem 1.4rem 0; display:flex; justify-content:space-between; gap:1rem; align-items:center; }
+    .brand { font-weight:800; letter-spacing:-.04em; font-size:1.25rem; } .brand span { color:var(--lime); }
+    .pill { border:1px solid #3d796d; border-radius:999px; padding:.38rem .7rem; font-size:.8rem; color:var(--mint); background:#0c2420; white-space:nowrap; }
+    main { max-width:1180px; padding:1.5rem 1.4rem 3rem; margin:auto; }
+    .hero { display:grid; grid-template-columns:1.25fr .75fr; gap:1.1rem; align-items:stretch; margin:1.1rem 0; }
+    .hero h1 { font-size:clamp(2.35rem,6vw,5.3rem); line-height:.92; letter-spacing:-.075em; margin:.6rem 0 1rem; max-width:800px; } .hero h1 em{font-style:normal;color:var(--lime)}
+    .hero p { font-size:1.08rem; line-height:1.6; max-width:675px; color:var(--muted); }
+    .card { background:linear-gradient(145deg,rgba(20,58,51,.96),rgba(8,31,27,.96)); border:1px solid var(--line); border-radius:18px; box-shadow:0 20px 70px rgba(0,0,0,.18); }
+    .score { padding:1.3rem; display:grid; gap:.8rem; align-content:center; } .score h2{font-size:1rem;margin:0;color:var(--muted);font-weight:600}.score strong{font-size:3.3rem;letter-spacing:-.06em;color:var(--mint)} .score small{color:var(--muted);line-height:1.45}
+    .score .rule{height:1px;background:var(--line);margin:.25rem 0}.green{color:var(--lime)}.red{color:var(--danger)}
+    .dashboard { display:grid; grid-template-columns:1fr .9fr; gap:1rem; margin-top:1.4rem; }
+    .control { padding:1.25rem; } .section-label{text-transform:uppercase;font-size:.73rem;letter-spacing:.12em;color:var(--mint);font-weight:800}.control h2{font-size:1.55rem;margin:.4rem 0 1rem;letter-spacing:-.04em}
+    .metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:.65rem; margin-bottom:1rem; }.metric{padding:.8rem;border:1px solid #265148;border-radius:12px;background:#0a211d}.metric span{display:block;font-size:.74rem;color:var(--muted)}.metric strong{font-size:1.35rem;letter-spacing:-.04em}
+    .gaugeWrap { display:grid; grid-template-columns:170px 1fr; gap:1rem; align-items:center; padding:.65rem 0 1rem; }.gauge{width:160px;height:160px;border-radius:50%;display:grid;place-content:center;background:conic-gradient(var(--mint) var(--gauge,45%),#183d36 0);position:relative}.gauge:before{content:"";position:absolute;inset:12px;border-radius:50%;background:#0b2520}.gauge b,.gauge small{position:relative;text-align:center}.gauge b{font-size:1.8rem;letter-spacing:-.06em}.gauge small{color:var(--muted);font-size:.72rem}.explain{color:var(--muted);line-height:1.55;font-size:.94rem}
+    label{display:block;font-size:.86rem;font-weight:700;margin-top:.6rem}.rangeRow{display:grid;grid-template-columns:1fr auto;gap:.7rem;align-items:center}.rangeRow output{font-variant-numeric:tabular-nums;color:var(--lime);font-weight:800;min-width:4rem;text-align:right}input[type=range]{width:100%;accent-color:var(--lime)}
+    .actions{display:grid;grid-template-columns:repeat(2,1fr);gap:.55rem;margin-top:1rem}button{appearance:none;border:1px solid #3c7368;border-radius:10px;padding:.75rem .7rem;color:var(--paper);background:#133a33;font:inherit;font-weight:750;cursor:pointer;transition:.16s transform,.16s background}button:hover{transform:translateY(-1px);background:#1b4b42}button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}.safe{background:#225c47;border-color:#5ccf92}.warn{background:#713b27;border-color:#d48455}.danger{background:#702f35;border-color:#ed6c75}.wide{grid-column:span 2}
+    .side { display:grid; gap:1rem; }.status{padding:1.25rem}.status h2,.log h2{margin:.35rem 0 .8rem;font-size:1.25rem;letter-spacing:-.035em}.state{display:flex;gap:.55rem;align-items:center;padding:.65rem .75rem;border-radius:10px;background:#0a211d;border:1px solid #285248}.dot{width:10px;height:10px;border-radius:99px;background:var(--lime);box-shadow:0 0 13px var(--lime)}.state strong{font-size:.94rem}.state small{display:block;color:var(--muted);margin-top:.15rem}.alert{margin-top:.75rem;padding:.7rem .8rem;border-left:4px solid var(--gold);border-radius:0 8px 8px 0;background:#392c16;color:#ffedbc;line-height:1.42;font-size:.9rem}
+    .log{padding:1.1rem 1.25rem}.events{height:242px;overflow:auto;border-radius:11px;background:#061713;padding:.65rem;font: .78rem/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#bcd6cf}.event{padding:.24rem .15rem;border-bottom:1px solid rgba(79,123,113,.2)}.event b{color:var(--mint)}.event.warn b{color:var(--gold)}.event.danger b{color:var(--danger)}
+    .story { margin-top:1.1rem;padding:1.25rem; }.story h2{font-size:1.55rem;letter-spacing:-.04em;margin:.25rem 0 1rem}.scenarios{display:grid;grid-template-columns:repeat(3,1fr);gap:.75rem}.scenario{padding:1rem;border:1px solid #285348;border-radius:12px;background:#0a211d}.scenario b{display:block;margin:.45rem 0}.scenario p{color:var(--muted);line-height:1.45;font-size:.88rem;margin:0}.tag{font-size:.7rem;color:var(--mint);font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+    .evidence { margin-top:1.1rem; padding:1.25rem; }.evidence h2{font-size:1.45rem;margin:.3rem 0 .85rem;letter-spacing:-.04em}.evidenceGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:.7rem}.evidenceGrid div{padding:.8rem;border-radius:10px;background:#0a211d;border:1px solid #285248}.evidenceGrid b{display:block;font-size:1.25rem;color:var(--lime)}.evidenceGrid span{font-size:.78rem;color:var(--muted)}
+    footer{max-width:1180px;margin:auto;padding:0 1.4rem 2rem;color:var(--muted);font-size:.85rem;line-height:1.45}.notice{font-size:.8rem;color:#9db8b1;margin-top:.75rem}
+    @media(max-width:850px){.hero,.dashboard{grid-template-columns:1fr}.scenarios,.evidenceGrid{grid-template-columns:1fr 1fr}.hero h1{font-size:3.5rem}}@media(max-width:500px){header{padding-inline:1rem}main{padding-inline:1rem}.metrics{grid-template-columns:1fr}.gaugeWrap{grid-template-columns:1fr;justify-items:center;text-align:center}.actions{grid-template-columns:1fr}.wide{grid-column:auto}.scenarios,.evidenceGrid{grid-template-columns:1fr}.hero h1{font-size:2.8rem}}
+  </style>
+</head>
+<body>
+  <header><div class="brand">Soil<span>Sense</span> Control</div><div class="pill">Simulación educativa · ESP32-C6</div></header>
+  <main>
+    <section class="hero">
+      <div><div class="section-label">GreenField Technologies</div><h1>Riego seguro,<br><em>visible</em> y medible.</h1><p>Explora cómo el nodo de riego regula presión, reacciona a eventos críticos y deja evidencia de sus tiempos. Esta interfaz simula el comportamiento del firmware final; no controla una válvula física.</p></div>
+      <aside class="card score"><h2>Estado del nodo</h2><strong id="heroState">NORMAL</strong><div class="rule"></div><small id="heroCopy">Muestreo y control se ejecutan con prioridades separadas. La válvula está disponible para regular presión.</small></aside>
+    </section>
+
+    <section class="dashboard">
+      <div class="card control">
+        <div class="section-label">Panel interactivo</div><h2>Planta de presión</h2>
+        <div class="metrics"><div class="metric"><span>Presión</span><strong id="pressureText">1500 mV</strong></div><div class="metric"><span>Válvula</span><strong id="dutyText">45 %</strong></div><div class="metric"><span>Backlog</span><strong id="backlogText">0</strong></div></div>
+        <div class="gaugeWrap"><div class="gauge" id="gauge"><b id="gaugeValue">1500</b><small>mV de presión</small></div><div class="explain" id="explain">La presión se aproxima al setpoint y el control PI ajusta la apertura de la válvula cada 10 ms.</div></div>
+        <label for="setpoint">Setpoint de presión</label><div class="rangeRow"><input id="setpoint" type="range" min="700" max="3000" value="1500" /><output id="setpointOut">1500 mV</output></div>
+        <div class="actions"><button class="safe" id="normalBtn">Restablecer operación</button><button id="calibBtn">Ejecutar calibración</button><button class="warn" id="sensorBtn">Simular presión inválida</button><button class="danger" id="estopBtn">Activar e-stop</button><button class="danger wide" id="wdtBtn">Probar watchdog (reinicio seguro)</button></div>
+        <div class="notice">La calibración representa 408 ms de trabajo de baja prioridad. Las simulaciones muestran una secuencia lógica, no una medida física nueva.</div>
+      </div>
+      <div class="side">
+        <div class="card status"><div class="section-label">Protección</div><h2>Estado de seguridad</h2><div class="state"><span class="dot" id="dot"></span><div><strong id="stateTitle">Válvula habilitada</strong><small id="stateDetail">Sin fallos activos · e-stop liberado</small></div></div><div class="alert" id="alert">Todo está estable. Prueba una condición de falla para ver cómo el nodo llega al estado seguro.</div></div>
+        <div class="card log"><div class="section-label">Traza simplificada</div><h2>Eventos del sistema</h2><div class="events" id="events" aria-live="polite"></div></div>
+      </div>
+    </section>
+
+    <section class="card story"><div class="section-label">Qué demuestra cada caso</div><h2>Del requisito a la respuesta</h2><div class="scenarios"><article class="scenario"><span class="tag">REQ-ESTOP-01</span><b>Sobrepresión o e-stop</b><p>La válvula pasa a cerrado. En el firmware medido, el cierre máximo fue de 3 µs frente a un límite de 5 ms.</p></article><article class="scenario"><span class="tag">REQ-SENS-FAULT-01</span><b>Lectura inválida</b><p>Un valor de presión fuera de rango se enclava como falla y evita que el control abra la válvula. Medición: 4 µs.</p></article><article class="scenario"><span class="tag">REQ-WDT-01</span><b>Hilo de control detenido</b><p>El watchdog reinicia el MCU tras 100 ms. La salida se inicializa inactiva; la seguridad física exige además una válvula normalmente cerrada.</p></article></div></section>
+
+    <section class="card evidence"><div class="section-label">Evidencia del proyecto</div><h2>Resultados medidos en la ESP32-C6</h2><div class="evidenceGrid"><div><b>7 µs</b><span>jitter de muestreo con calibración final</span></div><div><b>408 ms</b><span>duración final de `calib`</span></div><div><b>4 µs</b><span>cierre ante fallo de sensor</span></div><div><b>100 ms</b><span>timeout configurado del watchdog</span></div></div></section>
+  </main>
+  <footer>SoilSense Control · Simulador de sustentación. Los datos mostrados se basan en el RET del proyecto; la interfaz es una representación educativa y no sustituye las pruebas físicas.</footer>
+  <script>
+    const s={pressure:1500,setpoint:1500,duty:45,backlog:0,mode:'normal',calibrating:false,booting:false};
+    const $=id=>document.getElementById(id); const events=$('events');
+    const log=(kind,msg)=>{const d=document.createElement('div');d.className='event '+kind;d.innerHTML=`<b>${new Date().toLocaleTimeString('es-CO',{hour12:false})}</b> · ${msg}`;events.prepend(d);};
+    function render(){ const safe=s.mode!=='normal'; $('pressureText').textContent=`${Math.round(s.pressure)} mV`;$('gaugeValue').textContent=Math.round(s.pressure);$('dutyText').textContent=`${s.duty} %`;$('backlogText').textContent=s.backlog;$('setpointOut').textContent=`${s.setpoint} mV`;$('gauge').style.setProperty('--gauge',`${Math.min(100,Math.max(0,s.pressure/3300*100))}%`);$('heroState').textContent=s.booting?'REINICIANDO':safe?'ESTADO SEGURO':'NORMAL';$('heroState').className=safe?'red':'green';$('stateTitle').textContent=s.booting?'Reinicio en curso':safe?'Válvula cerrada':'Válvula habilitada';$('stateDetail').textContent=s.mode==='sensor'?'Falla de sensor enclavada · requiere recuperación':s.mode==='estop'?'E-stop activo · la válvula permanece cerrada':s.booting?'Watchdog restableciendo el MCU':'Sin fallos activos · e-stop liberado';$('dot').style.background=safe?'var(--danger)':'var(--lime)';$('dot').style.boxShadow=safe?'0 0 13px var(--danger)':'0 0 13px var(--lime)';$('alert').textContent=s.mode==='sensor'?'La lectura inválida se rechazó. No se usa para controlar la válvula.':s.mode==='estop'?'La válvula se cerró y el e-stop queda enclavado hasta una recuperación explícita.':s.booting?'El watchdog detectó que el control dejó de alimentarlo. El MCU arranca con salida inactiva.':s.calibrating?'Calibración activa en hilo de baja prioridad: muestreo y control continúan.':'Todo está estable. Prueba una condición de falla para ver cómo el nodo llega al estado seguro.'; $('explain').textContent=s.calibrating?'La calibración consume CPU en segundo plano, pero las tareas de mayor prioridad pueden ejecutarse.':safe?'El control deja de abrir la válvula. La recuperación debe ser intencional.':'La presión se aproxima al setpoint y el control PI ajusta la apertura de la válvula cada 10 ms.'; }
+    function enterSafe(mode){s.mode=mode;s.duty=0;s.pressure=mode==='sensor'?0:s.pressure;log('danger',mode==='sensor'?'sensor_fault=1 · válvula cerrada · respuesta medida: 4 µs':'estop=1 · válvula cerrada · respuesta medida: 3 µs');render();}
+    $('setpoint').addEventListener('input',e=>{s.setpoint=+e.target.value;if(s.mode==='normal')log('',`setpoint = ${s.setpoint} mV`);render();});
+    $('normalBtn').onclick=()=>{s.mode='normal';s.duty=45;s.pressure=s.setpoint;s.backlog=0;log('', 'sensor_fault=0 · e-stop cleared · control reanudado');render();};
+    $('sensorBtn').onclick=()=>enterSafe('sensor'); $('estopBtn').onclick=()=>enterSafe('estop');
+    $('calibBtn').onclick=()=>{if(s.calibrating)return;s.calibrating=true;log('warn','calibration started · calib_tid prioridad baja');render();setTimeout(()=>{s.calibrating=false;log('','calibration complete · duration_us=407988 · cpu_us=406550 · backlog_peak=0');render();},408);};
+    $('wdtBtn').onclick=()=>{if(s.booting)return;s.booting=true;s.mode='estop';s.duty=0;log('danger','watchdog test · válvula cerrada; reset esperado en <= 100 ms');render();setTimeout(()=>{log('warn','rst:0x7 (TG0_WDT_HPSYS) · watchdog reset');s.booting=false;s.mode='normal';s.pressure=s.setpoint;s.duty=45;log('','watchdog armed: 100 ms · arranque seguro completado');render();},900);};
+    setInterval(()=>{if(s.mode==='normal'){const target=s.setpoint; s.pressure+=(target-s.pressure)*.18+(Math.random()*16-8);s.duty=Math.max(0,Math.min(100,Math.round(45+(target-s.pressure)/35)));}render();},300);
+    log('','SoilSense Control listo · ESP32-C6 · estado normal');render();
+  </script>
+</body>
+</html>
