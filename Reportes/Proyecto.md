@@ -57,13 +57,6 @@
 | `telemetry_tid` | 8 | 1 s / 1 s | 165 µs |
 | `console_tid` | 9 | Esporádica / no definido | 400,030 ms |
 
-### Tareas y tiempos de ejecución ESP32-C6 (Lab 6)
-
-| ID | Requisito |
-|---|---|
-| REQ-CALIB-01 | Cuando el operador ingrese el comando `calib`, el sistema deberá completar la calibración dentro de 1 s. |
-| REQ-ESTOP-01 | Cuando se detecte sobrepresión, el sistema deberá llevar la válvula a bajo dentro de 5 ms. |
-
 ## Tareas Laboratorios
 
 ### Diagrama del superloop — Lab 2, tarea A
@@ -166,22 +159,33 @@ observado fue un aumento de jitter máximo de muestreo de 7 µs a 43 µs.
 
 ### ADR-005 — Corrección de `calib` y e-stop en la fuente del retraso
 
-**Contexto:** Antes de la corrección, `calib` consumió 414,884 ms de CPU y
-duró 417,254 ms. El e-stop tardó hasta 10,002 ms desde la detección hasta que
-la válvula fue llevada a bajo.
+**Contexto:** En el superloop, `calib` ejecutaba 1000 rondas de espera activa y
+bloqueaba muestreo y control durante aproximadamente 417 ms. Una primera
+versión con `k_usleep(400)` redujo la CPU de calibración a 3 ms, pero el tick
+de 1 kHz redondeó cada espera y la duración total creció a aproximadamente
+2,01 s, incumpliendo REQ-CALIB-01.
 
-**Decisión:** Reemplazar `k_busy_wait(400)` por `k_usleep(400)` en `cmd_calib()`
-y asignar `duty_pct = 0` en `task_sampling()` al detectar sobrepresión.
+**Decisión:** Ejecutar `calib` en `calib_tid`, un hilo de prioridad baja
+activado por semáforo. Dentro de ese hilo se usa `k_busy_wait(400)` en cada
+ronda. Muestreo y control tienen mayor prioridad, por lo que pueden
+interrumpir la calibración. El e-stop y la sobrepresión cierran la válvula
+directamente desde `task_sampling()`.
 
-**Justificación:** Después del cambio, `calib` consumió 3,001 ms de CPU, aunque
-su duración total fue 2.042,197 ms debido al tick de 1 kHz. El e-stop bajó de
-10,002 ms a 3 µs.
+**Justificación:** En la versión final, `calib` duró 407.988 µs y consumió
+406.550 µs de CPU, cumpliendo el plazo de 1 s. Durante la prueba,
+`backlog_peak=0` y el jitter máximo de muestreo fue 7 µs. El e-stop alcanzó
+la válvula en 3 µs, menor que el plazo de 5 ms.
+
+**Costo y supuesto:** La calibración consume aproximadamente 406 ms de CPU
+por ejecución. El análisis de carga deja 537,335 ms de CPU por segundo con
+las dos tareas adicionales; por tanto, una calibración por segundo cabe en el
+presupuesto. Solicitudes repetidas a una tasa mayor requerirían limitar la
+frecuencia del comando.
 
 **Requisitos afectados:** REQ-CALIB-01 y REQ-ESTOP-01.
 
-**Estado:** REQ-ESTOP-01 cumple: 3 µs < 5 ms. REQ-CALIB-01 no cumple todavía:
-la duración total medida fue 2.042,197 ms, superior a 1 s, aunque el consumo de
-CPU se redujo a 3,001 ms.
+**Estado:** Aceptada e implementada. REQ-CALIB-01 cumple con la medición final
+de 407,988 ms; REQ-ESTOP-01 cumple con 3 µs.
 
 ### ADR-006 — Estado seguro y watchdog del nodo
 
@@ -493,9 +497,9 @@ La sección crítica medida con `k_mutex` fue `B = 3,046 ms`.
 | CPU usada por `calib` | 414,884 ms | 3,001 ms |
 | E-stop, máximo de ≥5 pruebas | 10,002 ms | 3 µs |
 
-REQ-ESTOP-01 cumple después de la corrección: el máximo medido fue 3 µs,
-menor que el plazo de 5 ms. REQ-CALIB-01 no cumple todavía: `calib` dura
-2.042,197 ms, mayor que el plazo de 1 s, aunque ya no bloquea la CPU.
+En la versión medida durante el Lab 6, REQ-ESTOP-01 cumple después de la
+corrección: el máximo medido fue 3 µs, menor que el plazo de 5 ms.
+En esa versión histórica, REQ-CALIB-01 aún no cumplía: `calib` duraba 2.042,197 ms y superaba el plazo de 1 s.
 
 La ESP32-C6 usa `CONFIG_SYS_CLOCK_TICKS_PER_SEC=1000`; por ello
 `k_usleep(400)` libera CPU pero se redondea a la granularidad temporal del
@@ -529,7 +533,7 @@ requisitos temporales del nodo.
 |---|---|---|
 | Operación normal después de convertir el estado compartido a atómicos | `backlog_peak=0`, jitter de muestreo = 5 µs, período máximo de control = 10.003 µs | REQ-SAMP-01 cumple; el período máximo de control fue 10.003 µs, 3 µs por encima del límite estricto de 10 ms. |
 | Consola → control atómico | `set 1800` produjo `p=1804 mV`, `sp=1800 mV`, `duty=54 %` y `backlog_peak=0` | El cambio de setpoint entre hilos funciona. |
-| `calib` en hilo de baja prioridad | Duración = 2.012.211 µs; CPU = 3.001 µs; `backlog_peak=0`; jitter = 10 µs | No bloquea muestreo ni control. No cumple un plazo total hipotético de 1 s. |
+| `calib` en hilo de baja prioridad | Duración = 407.988 µs; CPU = 406.550 µs; `backlog_peak=0`; jitter = 7 µs | Cumple REQ-CALIB-01 (< 1 s) sin bloquear muestreo ni control. |
 | Fallo de sensor inyectado | `sensor_fault=1`, `estop=1`, `duty=0 %`, cierre máximo = 4 µs, `backlog_peak=0` | Cumple REQ-SENS-FAULT-01 (< 5 ms). |
 | Recuperación de fallo de sensor | `sensor reset`, luego `clear`: `sensor_fault=0`, `estop=0`, `p=1499 mV`, `duty=46 %` | La recuperación requiere una acción explícita del operador. |
 | Watchdog | `watchdog test` produjo `TG0_WDT_HPSYS`; el reinicio informó `SPI Flash Size: 4MB` y `watchdog armed: 100 ms` | Se verificó reinicio por watchdog y configuración de 4 MB. |
@@ -637,14 +641,13 @@ Por tanto, el tiempo de CPU disponible por segundo es:
 
 `(1 − 0,462665) × 1 s = 0,537335 s = 537,335 ms de CPU por segundo`
 
-La versión original de `calib` consumía aproximadamente **414,884 ms de CPU**,
-por lo que cabe dentro de este presupuesto de CPU. Después de ADR-005,
-`calib` consume aproximadamente **3,001 ms de CPU**, por lo que reduce de
-forma importante su carga sobre el procesador.
+La versión final de `calib` usa espera activa dentro de `calib_tid`, que tiene
+prioridad baja. Consumió **406,550 ms de CPU** y su duración total fue de
+**407,988 ms**. Bajo el supuesto de máximo una calibración por segundo, cabe
+dentro del presupuesto disponible de 537,335 ms de CPU por segundo.
 
-Sin embargo, su duración total medida fue de **2,042 s**. Por tanto,
-`REQ-CALIB-01` no se cumple si su deadline es **1 s**, aunque el consumo de CPU
-de la versión corregida sí cabe dentro del presupuesto disponible.
+Por tanto, `REQ-CALIB-01` cumple en la versión final: 407,988 ms < 1 s, y
+`backlog_peak=0` confirma que muestreo y control siguieron siendo atendidos.
 
 ## 5. Seguridad funcional (proyecto final)
 
@@ -671,12 +674,12 @@ física se cierre ante una pérdida total de energía, el hardware final deberá
 usar una válvula normalmente cerrada o una etapa de potencia fail-safe con
 pull-down. Esa prueba física queda pendiente.
 
-### Requisitos pendientes
+### Estado de REQ-CALIB-01
 
-REQ-CALIB-01 no cumple su plazo total de 1 s: la última medición fue
-2.012.211 µs (≈2,01 s), aunque solo consumió 3.001 µs de CPU y no bloqueó
-muestreo ni control. El sistema es temporalmente seguro durante `calib`, pero
-el requisito de duración total requiere una mejora posterior.
+REQ-CALIB-01 cumple en la versión final. La calibración tardó 407.988 µs
+(≈407,988 ms), menor que 1 s, y consumió 406.550 µs de CPU. El costo de esta
+decisión es mayor uso de CPU; por ello el análisis asume como máximo una
+calibración solicitada por segundo.
 
 
 
