@@ -685,3 +685,5 @@ calibración solicitada por segundo.
 
 Como apoyo a la demostración del proyecto se desarrolló una interfaz web interactiva disponible en [SoilSense Control — Simulador](https://mariana-zy.github.io/4101137-real-time-systems/). La interfaz permite visualizar la operación normal del control de presión y simular los escenarios de calibración, sobrepresión/e-stop, lectura inválida de presión y expiración del watchdog. Los valores presentados en cada caso se basan en la evidencia medida en la ESP32-C6 y documentada en este RET; por tanto, la interfaz es un recurso de explicación y demostración, no un sustituto de las pruebas físicas ni de las capturas de consola.
 
+El simulador concentra los escenarios funcionales y de seguridad del proyecto final; el RET conserva la evidencia experimental y los cálculos completos. 
+
