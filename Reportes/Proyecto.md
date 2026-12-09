@@ -533,11 +533,25 @@ requisitos temporales del nodo.
 |---|---|---|
 | Operación normal después de convertir el estado compartido a atómicos | `backlog_peak=0`, jitter de muestreo = 5 µs, período máximo de control = 10.003 µs | REQ-SAMP-01 cumple; el período máximo de control fue 10.003 µs, 3 µs por encima del límite estricto de 10 ms. |
 | Consola → control atómico | `set 1800` produjo `p=1804 mV`, `sp=1800 mV`, `duty=54 %` y `backlog_peak=0` | El cambio de setpoint entre hilos funciona. |
-| `calib` en hilo de baja prioridad | Duración = 407.988 µs; CPU = 406.550 µs; `backlog_peak=0`; jitter = 7 µs | Cumple REQ-CALIB-01 (< 1 s) sin bloquear muestreo ni control. |
+| `calib` en hilo de baja prioridad | Duración = 415.649 µs; CPU = 414.087 µs; `backlog_peak=0`; jitter = 7 µs | Cumple REQ-CALIB-01 (< 1 s) sin bloquear muestreo ni control. |
 | Fallo de sensor inyectado | `sensor_fault=1`, `estop=1`, `duty=0 %`, cierre máximo = 4 µs, `backlog_peak=0` | Cumple REQ-SENS-FAULT-01 (< 5 ms). |
 | Recuperación de fallo de sensor | `sensor reset`, luego `clear`: `sensor_fault=0`, `estop=0`, `p=1499 mV`, `duty=46 %` | La recuperación requiere una acción explícita del operador. |
 | Watchdog | `watchdog test` produjo `TG0_WDT_HPSYS`; el reinicio informó `SPI Flash Size: 4MB` y `watchdog armed: 100 ms` | Se verificó reinicio por watchdog y configuración de 4 MB. |
 | Pilas tras la integración | `sampling_tid`: 268/1536 (17 %); `control_tid`: 268/1024 (26 %); `calib_tid`: 548/1024 (53 %); `idle`: 228/512 (44 %) | Sin pila cercana al agotamiento. |
+
+#### Capturas de operación y calibración
+
+![Figura 1 — Operación normal del controlador.](evidencias/01_operacion_normal.png)
+
+**Figura 1. Operación normal.** Después de reiniciar las estadísticas temporales, el sistema mantuvo una presión de `1513 mV` alrededor del setpoint de `1500 mV`, con `duty=44 %`, `estop=0`, `sensor_fault=0` y `backlog_peak=0`. El jitter máximo de muestreo fue de `7 µs`. El período máximo de control fue de `10.005 µs`; este valor quedó `5 µs` por encima del deadline estricto de `10.000 µs`, por lo que la captura evidencia operación estable, pero no demuestra cumplimiento estricto de REQ-CTRL-01.
+
+![Figura 2 — Calibración ejecutada en calib_tid.](evidencias/02_calibracion.png)
+
+**Figura 2. Calibración en hilo de baja prioridad.** El comando `calib` finalizó en `415.649 µs` (`415,649 ms`) y consumió `414.087 µs` de CPU. Durante la ejecución se mantuvieron `backlog_peak=0` y jitter de muestreo de `7 µs`. Por tanto, REQ-CALIB-01 cumple: la calibración finaliza antes de `1 s` sin bloquear las tareas críticas.
+
+![Figura 3 — Uso de pila y CPU de los hilos.](evidencias/06_hilos_pila.png)
+
+**Figura 3. Análisis de hilos.** Se observaron los siguientes usos de pila: `sampling_tid=268/1536 bytes (17 %)`, `control_tid=268/1024 bytes (26 %)`, `console_tid=852/2048 bytes (41 %)`, `sysworkq=272/512 bytes (53 %)`, `idle=228/512 bytes (44 %)` e `ISR0=260/512 bytes (50 %)`. Ninguna pila alcanzó una condición cercana al agotamiento. La captura fue tomada después de reiniciar la placa, por lo que el uso mostrado de `calib_tid` no representa necesariamente su máximo durante una calibración.
 
 #### Estado compartido
 
@@ -664,6 +678,20 @@ muestreo; el watchdog cubre el caso en que el hilo de control deje de ejecutar.
 | Fallo de sensor inyectado | `sensor_fault=1`, `estop=1`, `duty=0 %`; cierre máximo de 4 µs | REQ-SENS-FAULT-01 cumple |
 | Fallo del hilo de control | `watchdog test` produjo `TG0_WDT_HPSYS`; el nuevo arranque informó `watchdog armed: 100 ms` | Reinicio por watchdog verificado |
 | Arranque | El firmware informó `SPI Flash Size: 4MB` y configuró la válvula inicialmente inactiva | Configuración de plataforma verificada |
+
+#### Evidencia experimental del estado seguro
+
+![Figura 4 — Fallo de sensor inyectado.](evidencias/03_fallo_sensor.png)
+
+**Figura 4. Fallo de sensor inyectado.** Después del comando `sensor test`, el sistema informó `sensor_fault=1`, fijó la presión reportada en `0 mV`, activó `estop=1` y cerró la válvula con `duty=0 %`. El reporte indicó `estop_trials=1` y `estop_to_valve_peak_us=4`. Como `4 µs < 5 ms`, REQ-SENS-FAULT-01 cumple. La captura también conserva `backlog_peak=0`.
+
+![Figura 5 — E-stop por sobrepresión.](evidencias/04_estop.png)
+
+**Figura 5. E-stop por sobrepresión.** Con setpoint de `3300 mV`, el sistema quedó en `estop=1`, mantuvo `duty=0 %` y reportó `sensor_fault=0`; por tanto, la condición corresponde a sobrepresión y no a una inyección de fallo de sensor. El reporte indicó `estop_trials=1` y `estop_to_valve_peak_us=3`. Como `3 µs < 5 ms`, REQ-ESTOP-01 cumple.
+
+![Figura 6 — Reinicio provocado por el watchdog.](evidencias/05_watchdog.png)
+
+**Figura 6. Prueba de watchdog.** El firmware informó primero `watchdog test: valve closed; reset expected in <= 100 ms`. Posteriormente, el arranque mostró `rst:0x7 (TG0_WDT_HPSYS)` y `PRO CPU has been reset by WDT`, seguido de `watchdog armed: 100 ms`. La captura verifica que el watchdog provoca el reinicio y que queda armado después del arranque. La prueba valida la configuración de `100 ms`; no mide externamente el instante exacto de expiración.
 
 ### Límite de la evidencia
 
