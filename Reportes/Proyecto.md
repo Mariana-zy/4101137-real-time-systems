@@ -545,9 +545,12 @@ requisitos temporales del nodo.
 
 **Figura 1. Operación normal.** Después de reiniciar las estadísticas temporales, el sistema mantuvo una presión de `1513 mV` alrededor del setpoint de `1500 mV`, con `duty=44 %`, `estop=0`, `sensor_fault=0` y `backlog_peak=0`. El jitter máximo de muestreo fue de `7 µs`. El período máximo de control fue de `10.005 µs`; este valor quedó `5 µs` por encima del deadline estricto de `10.000 µs`, por lo que la captura evidencia operación estable, pero no demuestra cumplimiento estricto de REQ-CTRL-01.
 
+
 ![Figura 2 — Calibración ejecutada en calib_tid.](evidencias/02_calibracion.png)
 
 **Figura 2. Calibración en hilo de baja prioridad.** El comando `calib` finalizó en `415.649 µs` (`415,649 ms`) y consumió `414.087 µs` de CPU. Durante la ejecución se mantuvieron `backlog_peak=0` y jitter de muestreo de `7 µs`. Por tanto, REQ-CALIB-01 cumple: la calibración finaliza antes de `1 s` sin bloquear las tareas críticas.
+
+
 
 ![Figura 3 — Uso de pila y CPU de los hilos.](evidencias/06_hilos_pila.png)
 
@@ -685,9 +688,11 @@ muestreo; el watchdog cubre el caso en que el hilo de control deje de ejecutar.
 
 **Figura 4. Fallo de sensor inyectado.** Después del comando `sensor test`, el sistema informó `sensor_fault=1`, fijó la presión reportada en `0 mV`, activó `estop=1` y cerró la válvula con `duty=0 %`. El reporte indicó `estop_trials=1` y `estop_to_valve_peak_us=4`. Como `4 µs < 5 ms`, REQ-SENS-FAULT-01 cumple. La captura también conserva `backlog_peak=0`.
 
+
 ![Figura 5 — E-stop por sobrepresión.](evidencias/04_estop.png)
 
 **Figura 5. E-stop por sobrepresión.** Con setpoint de `3300 mV`, el sistema quedó en `estop=1`, mantuvo `duty=0 %` y reportó `sensor_fault=0`; por tanto, la condición corresponde a sobrepresión y no a una inyección de fallo de sensor. El reporte indicó `estop_trials=1` y `estop_to_valve_peak_us=3`. Como `3 µs < 5 ms`, REQ-ESTOP-01 cumple.
+
 
 ![Figura 6 — Reinicio provocado por el watchdog.](evidencias/05_watchdog.png)
 
